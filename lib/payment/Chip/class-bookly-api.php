@@ -87,7 +87,15 @@ class Chip_Bookly_API
   public function public_key() {
     $result = $this->call( 'GET', '/public_key/' );
 
-    return $result;
+    if ( is_string( $result ) && '' !== trim( $result ) ) {
+      return str_replace( '\\n', "\n", $result );
+    }
+
+    if ( is_array( $result ) && isset( $result['public_key'] ) ) {
+      return str_replace( '\\n', "\n", (string) $result['public_key'] );
+    }
+
+    return null;
   }
 
   public function turnover() {
@@ -121,6 +129,14 @@ class Chip_Bookly_API
     $result = json_decode( $response, true );
     
     if ( !$result ) {
+      return null;
+    }
+
+    if ( is_string( $result ) ) {
+      return $result;
+    }
+
+    if ( ! is_array( $result ) ) {
       return null;
     }
 

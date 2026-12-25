@@ -125,27 +125,67 @@ class ChipGateway extends BooklyLib\Base\Gateway
         $gateway_payment = $this->getPayment();
         $payment = $chip->get_payment( $gateway_payment->getRefId() );
 
-        if ( $payment ) {
-            if ( $payment['status'] == 'paid' ) {
-                if ( $gateway_payment->getStatus() !== BooklyLib\Entities\Payment::STATUS_COMPLETED ) {
-                    $total = (float) $gateway_payment->getPaid();
-                    $received = $payment['payment']['amount'];
-                    if ( ! BooklyLib\Config::isZeroDecimalsCurrency() ) {
-                        $total *= 100; // amount in cents
-                    }
-                    if ( abs( $received - $total ) <= 0.01 && BooklyLib\Config::getCurrency() == strtoupper( $payment['purchase']['currency'] ) ) {
-                        return self::STATUS_COMPLETED;
-                    }
-                    return self::STATUS_PROCESSING;
+        if ( is_array( $payment ) ) {
+            $status = isset( $payment['status'] ) && is_string( $payment['status'] ) ? $payment['status'] : '';
+
+            $paid_statuses = array( 'paid', 'cleared', 'settled' );
+            $terminal_statuses = array( 'cancelled', 'refunded', 'chargeback' );
+
+            if ( in_array( $status, $paid_statuses, true ) ) {
+                if ( $gateway_payment->getStatus() === BooklyLib\Entities\Payment::STATUS_COMPLETED ) {
+                    return self::STATUS_COMPLETED;
                 }
-            } else {
-              if ($payment['status'] != 'cancelled') {
-                $chip->cancel_payment($payment['id']);
-              }
+
+                $total = (float) $gateway_payment->getPaid();
+                $received = $payment['payment']['amount'];
+                if ( ! BooklyLib\Config::isZeroDecimalsCurrency() ) {
+                    $total *= 100; // amount in cents
+                }
+                if ( abs( $received - $total ) <= 0.01 && BooklyLib\Config::getCurrency() == strtoupper( $payment['purchase']['currency'] ) ) {
+                    return self::STATUS_COMPLETED;
+                }
+                return self::STATUS_PROCESSING;
+            } elseif ( ! in_array( $status, $terminal_statuses, true ) ) {
+                // Unpaid/intermediate statuses (created, sent, viewed, error,
+                // overdue, pending_execute, pending_charge, ...) must not fail
+                // the Bookly payment; cancel only after the configured timeout.
+                if ( $this->isPaymentExpired( $gateway_payment ) ) {
+                    $chip->cancel_payment( isset( $payment['id'] ) ? $payment['id'] : $gateway_payment->getRefId() );
+                }
+                return self::STATUS_PROCESSING;
             }
         }
 
         throw new \Exception();
+    }
+
+    /**
+     * Whether the Bookly payment is older than the configured timeout.
+     *
+     * @param mixed $gateway_payment Bookly payment entity.
+     * @return bool
+     */
+    private function isPaymentExpired( $gateway_payment )
+    {
+        $timeout = absint( get_option( 'bookly_chip_timeout' ) );
+
+        if ( $timeout <= 0 ) {
+            return false;
+        }
+
+        $created_at = $gateway_payment->getCreatedAt();
+        if ( empty( $created_at ) ) {
+            return false;
+        }
+
+        $created_ts = is_numeric( $created_at ) ? (int) $created_at : strtotime( $created_at );
+        if ( ! $created_ts ) {
+            return false;
+        }
+
+        $now_ts = strtotime( current_time( 'mysql' ) );
+
+        return ( $now_ts - $created_ts ) > $timeout;
     }
 
     private function init_chip_api()

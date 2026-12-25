@@ -16,6 +16,7 @@ class Installer extends Base\Installer
             'bookly_chip_secret_key'      => get_option( 'bookly_pmt_chip_secret_key', '' ),
             'bookly_chip_brand_id'        => get_option( 'bookly_pmt_chip_brand_id', '' ),
             'bookly_chip_timeout'         => '0',
+            'bookly_chip_public_key'      => '',
             'bookly_chip_increase'        => '0',
             'bookly_chip_addition'        => '0',
             'bookly_l10n_label_pay_chip'  => __( 'I will pay now with CHIP', 'bookly' ),
