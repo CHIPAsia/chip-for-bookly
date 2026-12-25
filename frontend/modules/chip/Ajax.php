@@ -35,7 +35,15 @@ class Ajax extends BooklyLib\Base\Ajax
      */
     public static function callback()
     {
-        $data = json_decode( file_get_contents( 'php://input' ), true );
+        $raw_body = file_get_contents( 'php://input' );
+        $signature = isset( $_SERVER['HTTP_X_SIGNATURE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_SIGNATURE'] ) ) : '';
+
+        if ( '' === $signature || ! self::verify_signature( $raw_body, $signature ) ) {
+            BooklyLib\Utils\Common::emptyResponse( 403 );
+            return;
+        }
+
+        $data = json_decode( $raw_body, true );
         $response_code = 200;
 
         $event_type = is_array( $data ) && isset( $data['event_type'] ) && is_string( $data['event_type'] )
@@ -45,19 +53,19 @@ class Ajax extends BooklyLib\Base\Ajax
             ? trim( $data['id'] )
             : '';
 
-        if ( 'purchase.paid' === $event_type && '' !== $purchase_id && strlen( $purchase_id ) <= 128 ) {
+        if ( 'purchase.paid' === $event_type && '' !== $purchase_id && preg_match( '/^[A-Za-z0-9_.-]{1,128}$/', $purchase_id ) ) {
             try {
                 /** @var BooklyLib\Entities\Payment $payment */
                 $payment = BooklyLib\Entities\Payment::query()->where( 'ref_id', $purchase_id )->findOne();
 
                 if ( $payment && $payment->getStatus() === BooklyLib\Entities\Payment::STATUS_PENDING ) {
-                    $callback_key = 'bookly_chip_callback_' . md5( $purchase_id );
-
-                    if ( ! get_transient( $callback_key ) ) {
-                        set_transient( $callback_key, 1, 30 );
-
-                        $chip = new ChipGateway( Payment\Request::getInstance() );
-                        $chip->setPayment( $payment )->retrieve();
+                    if ( self::acquire_callback_lock( $purchase_id ) ) {
+                        try {
+                            $chip = new ChipGateway( Payment\Request::getInstance() );
+                            $chip->setPayment( $payment )->retrieve();
+                        } finally {
+                            self::release_callback_lock( $purchase_id );
+                        }
                     }
                 }
             } catch ( \Exception $e ) {
@@ -66,6 +74,117 @@ class Ajax extends BooklyLib\Base\Ajax
             }
         }
         BooklyLib\Utils\Common::emptyResponse( $response_code );
+    }
+
+    /**
+     * Verifies the X-Signature header against the account public key.
+     *
+     * @param string $body Raw request body.
+     * @param string $signature Base64 encoded signature.
+     * @return bool
+     */
+    private static function verify_signature( $body, $signature )
+    {
+        if ( '' === trim( (string) $body ) || '' === trim( (string) $signature ) ) {
+            return false;
+        }
+
+        $decoded = base64_decode( $signature, true );
+        if ( false === $decoded ) {
+            return false;
+        }
+
+        $public_key = self::get_public_key();
+        if ( '' === $public_key ) {
+            return false;
+        }
+
+        $key = openssl_pkey_get_public( $public_key );
+        if ( false === $key ) {
+            delete_option( 'bookly_chip_public_key' );
+            return false;
+        }
+
+        return 1 === openssl_verify( $body, $decoded, $key, 'sha256WithRSAEncryption' );
+    }
+
+    /**
+     * Fetches and caches the account public key from CHIP.
+     *
+     * @return string
+     */
+    private static function get_public_key()
+    {
+        $cached = get_option( 'bookly_chip_public_key', '' );
+        if ( is_string( $cached ) && '' !== trim( $cached ) ) {
+            return $cached;
+        }
+
+        include_once \BooklyChip\Lib\Plugin::getDirectory() . '/lib/payment/Chip/class-bookly-api.php';
+        $api = new \Chip_Bookly_API(
+            get_option( 'bookly_chip_secret_key' ),
+            get_option( 'bookly_chip_brand_id' )
+        );
+        $public_key = $api->public_key();
+
+        if ( ! is_string( $public_key ) || '' === trim( $public_key ) ) {
+            return '';
+        }
+
+        $public_key = trim( $public_key );
+        update_option( 'bookly_chip_public_key', $public_key, false );
+
+        return $public_key;
+    }
+
+    /**
+     * Atomically claims the callback lock for a purchase.
+     *
+     * @param string $purchase_id Purchase id.
+     * @return bool
+     */
+    private static function acquire_callback_lock( $purchase_id )
+    {
+        global $wpdb;
+        $option_name = 'bookly_chip_cb_' . $purchase_id;
+        $now = time();
+        $existing = get_option( $option_name );
+
+        if ( $existing && ( $now - (int) $existing ) > 30 ) {
+            $wpdb->query(
+                $wpdb->prepare(
+                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+                    $option_name,
+                    (string) $existing
+                )
+            );
+            wp_cache_delete( $option_name, 'options' );
+        }
+
+        $inserted = $wpdb->query(
+            $wpdb->prepare(
+                "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                $option_name,
+                (string) $now
+            )
+        );
+
+        wp_cache_delete( $option_name, 'options' );
+
+        return 1 === (int) $inserted;
+    }
+
+    /**
+     * Releases the callback lock for a purchase.
+     *
+     * @param string $purchase_id Purchase id.
+     * @return void
+     */
+    private static function release_callback_lock( $purchase_id )
+    {
+        $option_name = 'bookly_chip_cb_' . $purchase_id;
+        delete_option( $option_name );
+        wp_cache_delete( $option_name, 'options' );
     }
 
 }
