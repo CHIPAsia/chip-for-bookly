@@ -125,8 +125,10 @@ class ChipGateway extends BooklyLib\Base\Gateway
         $gateway_payment = $this->getPayment();
         $payment = $chip->get_payment( $gateway_payment->getRefId() );
 
-        if ( $payment ) {
-            if ( $payment['status'] == 'paid' ) {
+        if ( is_array( $payment ) ) {
+            $status = isset( $payment['status'] ) && is_string( $payment['status'] ) ? $payment['status'] : '';
+
+            if ( 'paid' === $status ) {
                 if ( $gateway_payment->getStatus() !== BooklyLib\Entities\Payment::STATUS_COMPLETED ) {
                     $total = (float) $gateway_payment->getPaid();
                     $received = $payment['payment']['amount'];
@@ -138,14 +140,46 @@ class ChipGateway extends BooklyLib\Base\Gateway
                     }
                     return self::STATUS_PROCESSING;
                 }
-            } else {
-              if ($payment['status'] != 'cancelled') {
-                $chip->cancel_payment($payment['id']);
-              }
+            } elseif ( 'pending' === $status ) {
+                if ( $this->isPaymentExpired( $gateway_payment ) ) {
+                    $chip->cancel_payment( isset( $payment['id'] ) ? $payment['id'] : $gateway_payment->getRefId() );
+                }
+                return self::STATUS_PROCESSING;
+            } elseif ( 'cancelled' !== $status && $this->isPaymentExpired( $gateway_payment ) ) {
+                $chip->cancel_payment( isset( $payment['id'] ) ? $payment['id'] : $gateway_payment->getRefId() );
             }
         }
 
         throw new \Exception();
+    }
+
+    /**
+     * Whether the Bookly payment is older than the configured timeout.
+     *
+     * @param mixed $gateway_payment Bookly payment entity.
+     * @return bool
+     */
+    private function isPaymentExpired( $gateway_payment )
+    {
+        $timeout = absint( get_option( 'bookly_chip_timeout' ) );
+
+        if ( $timeout <= 0 || ! method_exists( $gateway_payment, 'getCreatedAt' ) ) {
+            return false;
+        }
+
+        $created_at = $gateway_payment->getCreatedAt();
+        if ( empty( $created_at ) ) {
+            return false;
+        }
+
+        $created_ts = is_numeric( $created_at ) ? (int) $created_at : strtotime( $created_at );
+        if ( ! $created_ts ) {
+            return false;
+        }
+
+        $now_ts = strtotime( current_time( 'mysql' ) );
+
+        return ( $now_ts - $created_ts ) > $timeout;
     }
 
     private function init_chip_api()
