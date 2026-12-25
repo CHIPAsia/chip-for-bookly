@@ -66,6 +66,10 @@ class Ajax extends BooklyLib\Base\Ajax
                         } finally {
                             self::release_callback_lock( $purchase_id );
                         }
+                    } else {
+                        // Another delivery is still processing this purchase; let
+                        // CHIP retry instead of acknowledging and dropping it.
+                        $response_code = 409;
                     }
                 }
             } catch ( \Exception $e ) {
@@ -95,13 +99,32 @@ class Ajax extends BooklyLib\Base\Ajax
         }
 
         $public_key = self::get_public_key();
-        if ( '' === $public_key ) {
+        if ( '' !== $public_key && self::verify_with_key( $body, $decoded, $public_key ) ) {
+            return true;
+        }
+
+        // The cached key may be from an earlier CHIP account. Refetch once,
+        // rate-limited so invalid signatures cannot trigger repeated requests.
+        $fresh_key = self::get_public_key( true );
+        if ( '' === $fresh_key || $fresh_key === $public_key ) {
             return false;
         }
 
+        return self::verify_with_key( $body, $decoded, $fresh_key );
+    }
+
+    /**
+     * Verifies a decoded signature with a PEM public key.
+     *
+     * @param string $body Body.
+     * @param string $decoded Decoded signature.
+     * @param string $public_key PEM public key.
+     * @return bool
+     */
+    private static function verify_with_key( $body, $decoded, $public_key )
+    {
         $key = openssl_pkey_get_public( $public_key );
         if ( false === $key ) {
-            delete_option( 'bookly_chip_public_key' );
             return false;
         }
 
@@ -111,14 +134,24 @@ class Ajax extends BooklyLib\Base\Ajax
     /**
      * Fetches and caches the account public key from CHIP.
      *
+     * @param bool $force_refresh Refetch even when a cached key exists.
      * @return string
      */
-    private static function get_public_key()
+    private static function get_public_key( $force_refresh = false )
     {
         $cached = get_option( 'bookly_chip_public_key', '' );
-        if ( is_string( $cached ) && '' !== trim( $cached ) ) {
+        $has_cached = is_string( $cached ) && '' !== trim( $cached );
+
+        if ( ! $force_refresh && $has_cached ) {
             return $cached;
         }
+
+        $fetch_key = 'bookly_chip_public_key_fetch';
+        if ( get_transient( $fetch_key ) ) {
+            return $has_cached ? $cached : '';
+        }
+
+        set_transient( $fetch_key, 1, 60 );
 
         include_once \BooklyChip\Lib\Plugin::getDirectory() . '/lib/payment/Chip/class-bookly-api.php';
         $api = new \Chip_Bookly_API(
@@ -128,11 +161,12 @@ class Ajax extends BooklyLib\Base\Ajax
         $public_key = $api->public_key();
 
         if ( ! is_string( $public_key ) || '' === trim( $public_key ) ) {
-            return '';
+            return $has_cached ? $cached : '';
         }
 
         $public_key = trim( $public_key );
         update_option( 'bookly_chip_public_key', $public_key, false );
+        wp_cache_delete( 'bookly_chip_public_key', 'options' );
 
         return $public_key;
     }
@@ -160,6 +194,15 @@ class Ajax extends BooklyLib\Base\Ajax
             );
             wp_cache_delete( $option_name, 'options' );
         }
+
+        // Opportunistically remove stale lock rows left by crashed requests.
+        $wpdb->query(
+            $wpdb->prepare(
+                "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value < %s",
+                $wpdb->esc_like( 'bookly_chip_cb_' ) . '%',
+                (string) ( $now - 30 )
+            )
+        );
 
         $inserted = $wpdb->query(
             $wpdb->prepare(
