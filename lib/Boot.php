@@ -6,7 +6,7 @@ class Boot
     public static $plugin_title = 'Bookly CHIP (Add-on)';
     public static $req_plugin_class = 'BooklyPro\Lib\Plugin';
     public static $req_version = '7.0';
-    public static $module_version = '1.0.0';
+    public static $module_version = '1.0.1';
 
     /**
      * Boot up.
