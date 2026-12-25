@@ -61,3 +61,7 @@ Additional configuration are required at the moment until it is included togethe
 ## Other
 
 Facebook: [Merchants & DEV Community](https://www.facebook.com/groups/3210496372558088)
+
+## Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full history.

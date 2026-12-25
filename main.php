@@ -4,7 +4,7 @@
  * Plugin Name: CHIP for Bookly
  * Plugin URI: https://www.chip-in.asia
  * Description: CHIP - Digital Finance Platform
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: Chip In Sdn Bhd
  * Author URI: https://www.chip-in.asia
  * Requires PHP: 7.1
